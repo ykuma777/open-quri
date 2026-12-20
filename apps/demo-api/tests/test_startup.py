@@ -81,6 +81,12 @@ class TestValidateSettings:
         monkeypatch.setenv("QURI_VECTOR_SEARCH_BACKEND", "numpy")
         assert AgentSettings(_env_file=None).quri_vector_search_backend == "numpy"
 
+    def test_QURI_DEDUPLICATE_PARENT_BLOCKSを有効化できる(self, monkeypatch) -> None:
+        monkeypatch.delenv("QURI_DEDUPLICATE_PARENT_BLOCKS", raising=False)
+        assert AgentSettings(_env_file=None).quri_deduplicate_parent_blocks is False
+        monkeypatch.setenv("QURI_DEDUPLICATE_PARENT_BLOCKS", "true")
+        assert AgentSettings(_env_file=None).quri_deduplicate_parent_blocks is True
+
     def test_GeminiではGEMINI_API_KEYだけあれば例外なし(self) -> None:
         settings = AgentSettings(
             llm_provider="gemini",

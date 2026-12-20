@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import struct
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ from src.infrastructure.index_db import (
     ensure_index_embedding_model,
 )
 from src.infrastructure.retrieval.sqlite_retriever import (
+    NumpyMemoryVectorRetriever,
     SqliteKeywordRetriever,
     SqliteVectorRetriever,
 )
@@ -116,6 +118,104 @@ class TestSqliteKeywordRetriever:
 
 
 class TestSqliteVectorRetriever:
+    @pytest.mark.parametrize("retriever_type", [SqliteVectorRetriever, NumpyMemoryVectorRetriever])
+    async def test_parent_block_dedup_keeps_top_k_rank_and_first_source(
+        self, index_conn: sqlite3.Connection, tmp_path, retriever_type
+    ) -> None:
+        writable = sqlite3.connect(tmp_path / "dedup-test.sqlite")
+        writable.row_factory = sqlite3.Row
+        index_conn.backup(writable)
+        tied_vector = struct.pack("<32f", 1.0, *([0.0] * 31))
+        writable.execute("UPDATE chunks SET embedding = ?", (tied_vector,))
+        writable.commit()
+
+        query = "同点スコアの順序とlecture scope"
+        embedding = [1.0] + [0.0] * 31
+        candidate_count = writable.execute(
+            "SELECT COUNT(*) FROM chunks c "
+            "JOIN blocks b ON b.id = c.block_id "
+            "JOIN materials m ON m.id = b.material_id "
+            "WHERE m.course_slug = 'ml-basics'"
+        ).fetchone()[0]
+        baseline = retriever_type(writable, FakeEmbedder(), top_k=100)
+        deduplicated = retriever_type(
+            writable, FakeEmbedder(), top_k=100, deduplicate_parent_blocks=True
+        )
+
+        original = baseline._search_sync(embedding, "ml-basics", None, query)
+        result = deduplicated._search_sync(embedding, "ml-basics", None, query)
+
+        expected = []
+        seen = set()
+        for block in original:
+            if block.block_id not in seen:
+                expected.append(block)
+                seen.add(block.block_id)
+
+        assert len(original) == candidate_count
+        assert len({block.block_id for block in original}) > 1
+        assert len({block.block_id for block in original}) < len(original)
+        assert all(block.course_slug == "ml-basics" for block in original)
+        assert len({block.score for block in original}) == 1
+        assert [block.block_id for block in result] == [block.block_id for block in expected]
+        assert [block.score for block in result] == [block.score for block in expected]
+        assert [block.content for block in result] == [block.content for block in expected]
+        assert [block.material_id for block in result] == [block.material_id for block in expected]
+        assert [block.visible for block in result] == [block.visible for block in expected]
+        assert [block.source_uri for block in result] == [block.source_uri for block in expected]
+        assert [block.page_number for block in result] == [block.page_number for block in expected]
+        assert [block.retrieval_source for block in result] == [
+            block.retrieval_source for block in expected
+        ]
+        assert [block.lecture_slug for block in result] == [
+            block.lecture_slug for block in expected
+        ]
+
+        lecture_baseline = retriever_type(writable, FakeEmbedder(), top_k=100)
+        lecture_deduplicated = retriever_type(
+            writable, FakeEmbedder(), top_k=100, deduplicate_parent_blocks=True
+        )
+        lecture_original = lecture_baseline._search_sync(embedding, "ml-basics", "nn", query)
+        lecture_unique = lecture_deduplicated._search_sync(embedding, "ml-basics", "nn", query)
+        lecture_expected = []
+        lecture_seen = set()
+        for block in lecture_original:
+            if block.block_id not in lecture_seen:
+                lecture_expected.append(block)
+                lecture_seen.add(block.block_id)
+        assert [block.block_id for block in lecture_unique] == [
+            block.block_id for block in lecture_expected
+        ]
+        assert all(block.lecture_slug == "nn" for block in lecture_unique)
+
+        trace = PerformanceTrace(model_name="test", question_chars=len(query))
+        with collect_performance(trace):
+            deduplicated._search_sync(embedding, "ml-basics", None, query)
+        event = next(item for item in trace.events if item["kind"] == "retrieval")
+        assert event["course_scope"] == "ml-basics"
+        assert event["selected_chunk_count"] == candidate_count
+        assert event["unique_parent_count"] == len({block.block_id for block in original})
+        assert event["duplicate_parent_count"] == candidate_count - len(
+            {block.block_id for block in original}
+        )
+        assert event["returned_block_count"] == len(result)
+        assert event["deduplicated_parent_count"] == candidate_count - len(result)
+        assert [hit["rank"] for hit in event["selected_hits"]] == list(
+            range(1, candidate_count + 1)
+        )
+        expected_hits = []
+        hit_blocks = set()
+        for hit in event["selected_hits"]:
+            if hit["block_id"] not in hit_blocks:
+                expected_hits.append(hit)
+                hit_blocks.add(hit["block_id"])
+        assert event["hits"] == expected_hits
+        assert all(
+            hit["visible"] is block.visible
+            for hit, block in zip(event["hits"], result, strict=True)
+        )
+        writable.close()
+
     async def test_計測はチャンクIDと親IDを記録し本文を記録しない(
         self, index_conn: sqlite3.Connection
     ) -> None:

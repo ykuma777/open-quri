@@ -142,9 +142,17 @@ def create_app(
             ),
         )
         vector_retriever = (
-            NumpyMemoryVectorRetriever(_index_conn, embedder)
+            NumpyMemoryVectorRetriever(
+                _index_conn,
+                embedder,
+                deduplicate_parent_blocks=settings.quri_deduplicate_parent_blocks,
+            )
             if settings.quri_vector_search_backend == "numpy"
-            else SqliteVectorRetriever(_index_conn, embedder)
+            else SqliteVectorRetriever(
+                _index_conn,
+                embedder,
+                deduplicate_parent_blocks=settings.quri_deduplicate_parent_blocks,
+            )
         )
         vector_factory = build_retrieval_tool_factory(
             vector_retriever,

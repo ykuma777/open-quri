@@ -42,10 +42,14 @@ def _query_digest(query: str) -> str:
 
 
 def _retrieval_hits(
-    results: list[RetrievedBlock], chunk_ids: list[int | None]
+    results: list[RetrievedBlock],
+    chunk_ids: list[int | None],
+    ranks: list[int] | None = None,
 ) -> list[dict[str, Any]]:
+    hit_ranks = ranks if ranks is not None else list(range(1, len(results) + 1))
     return [
         {
+            "rank": rank,
             "chunk_id": chunk_id,
             "block_id": str(block.block_id),
             "material_id": str(block.material_id),
@@ -53,8 +57,38 @@ def _retrieval_hits(
             "content_chars": len(block.content),
             "visible": block.visible,
         }
-        for block, chunk_id in zip(results, chunk_ids, strict=True)
+        for rank, block, chunk_id in zip(hit_ranks, results, chunk_ids, strict=True)
     ]
+
+
+def _retrieval_row_hits(
+    selected: list[tuple[float, sqlite3.Row]], chunk_ids: list[int]
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "rank": rank,
+            "chunk_id": chunk_id,
+            "block_id": str(row["block_id"]),
+            "material_id": str(row["material_id"]),
+            "score": score,
+            "content_chars": len(row["content"]),
+            "visible": bool(row["visible"]),
+        }
+        for rank, ((score, row), chunk_id) in enumerate(
+            zip(selected, chunk_ids, strict=True), start=1
+        )
+    ]
+
+
+def _unique_parent_positions(block_ids: list[str]) -> list[int]:
+    """Return first-occurrence positions, preserving retrieval rank."""
+    seen: set[str] = set()
+    positions: list[int] = []
+    for position, block_id in enumerate(block_ids):
+        if block_id not in seen:
+            seen.add(block_id)
+            positions.append(position)
+    return positions
 
 
 def _tokenize(query: str) -> list[str]:
@@ -230,10 +264,18 @@ class SqliteVectorRetriever:
     （matsuolab/quri の S3VectorsMaterialSearchTool 互換、Small-to-Big 込み）
     """
 
-    def __init__(self, conn: sqlite3.Connection, embedder: Embedder, *, top_k: int = 5):
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        embedder: Embedder,
+        *,
+        top_k: int = 5,
+        deduplicate_parent_blocks: bool = False,
+    ):
         self._conn = conn
         self._embedder = embedder
         self._top_k = top_k
+        self._deduplicate_parent_blocks = deduplicate_parent_blocks
 
     async def search(
         self,
@@ -296,8 +338,18 @@ class SqliteVectorRetriever:
         # Small-to-Big: チャンク一致をブロック全文（blocks.content）に展開して返す
         expansion_started = time.perf_counter() if measured else None
         selected = scored[: self._top_k]
+        selected_chunk_ids = [int(row["chunk_id"]) for _, row in selected] if measured else []
+        if self._deduplicate_parent_blocks:
+            positions = _unique_parent_positions([str(row["block_id"]) for _, row in selected])
+            returned = [selected[position] for position in positions]
+            returned_chunk_ids = (
+                [selected_chunk_ids[position] for position in positions] if measured else []
+            )
+        else:
+            returned = selected
+            returned_chunk_ids = selected_chunk_ids
         results = [
-            _row_to_block(row, retrieval_source="vector", score=score) for score, row in selected
+            _row_to_block(row, retrieval_source="vector", score=score) for score, row in returned
         ]
         if measured and expansion_started is not None:
             expansion_elapsed = time.perf_counter() - expansion_started
@@ -314,7 +366,20 @@ class SqliteVectorRetriever:
                     "cosine_and_sort_s": round(score_elapsed, 6),
                     "parent_block_expansion_s": round(expansion_elapsed, 6),
                     "candidate_chunk_count": len(rows),
-                    "hits": _retrieval_hits(results, [int(row["chunk_id"]) for _, row in selected]),
+                    "selected_chunk_count": len(selected),
+                    "unique_parent_count": len({str(row["block_id"]) for _, row in selected}),
+                    "duplicate_parent_count": len(selected)
+                    - len({str(row["block_id"]) for _, row in selected}),
+                    "returned_block_count": len(results),
+                    "deduplicated_parent_count": len(selected) - len(results),
+                    "hits": _retrieval_hits(
+                        results,
+                        returned_chunk_ids,
+                        [position + 1 for position in positions]
+                        if self._deduplicate_parent_blocks
+                        else None,
+                    ),
+                    "selected_hits": _retrieval_row_hits(selected, selected_chunk_ids),
                 }
             )
         return results
@@ -323,10 +388,18 @@ class SqliteVectorRetriever:
 class NumpyMemoryVectorRetriever:
     """索引ベクトルをfloat64配列で保持する完全cosine検索。"""
 
-    def __init__(self, conn: sqlite3.Connection, embedder: Embedder, *, top_k: int = 5):
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        embedder: Embedder,
+        *,
+        top_k: int = 5,
+        deduplicate_parent_blocks: bool = False,
+    ):
         self._conn = conn
         self._embedder = embedder
         self._top_k = top_k
+        self._deduplicate_parent_blocks = deduplicate_parent_blocks
         self._lock = threading.RLock()
         self._normalized_embeddings = np.empty((0, 0), dtype=np.float64)
         self._chunk_ids: list[int] = []
@@ -476,6 +549,17 @@ class NumpyMemoryVectorRetriever:
             selected_indices = candidate_indices[order]
             selected_scores = scores[order]
         score_elapsed = time.perf_counter() - score_started if score_started else 0.0
+        selected_chunk_ids = [self._chunk_ids[int(index)] for index in selected_indices]
+        selected_block_ids = [self._block_ids[int(index)] for index in selected_indices]
+        if self._deduplicate_parent_blocks:
+            positions = _unique_parent_positions(selected_block_ids)
+            returned_indices = selected_indices[positions]
+            returned_scores = selected_scores[positions]
+            returned_chunk_ids = [selected_chunk_ids[position] for position in positions]
+        else:
+            returned_indices = selected_indices
+            returned_scores = selected_scores
+            returned_chunk_ids = selected_chunk_ids
         expansion_started = time.perf_counter() if measured else None
         results = [
             _row_to_block(
@@ -483,7 +567,7 @@ class NumpyMemoryVectorRetriever:
                 retrieval_source="vector",
                 score=float(score),
             )
-            for index, score in zip(selected_indices, selected_scores, strict=True)
+            for index, score in zip(returned_indices, returned_scores, strict=True)
         ]
         expansion_elapsed = (
             time.perf_counter() - expansion_started if expansion_started is not None else 0.0
@@ -502,9 +586,39 @@ class NumpyMemoryVectorRetriever:
                     "cosine_and_sort_s": round(score_elapsed, 6),
                     "parent_block_expansion_s": round(expansion_elapsed, 6),
                     "candidate_chunk_count": int(candidate_indices.size),
+                    "selected_chunk_count": len(selected_indices),
+                    "unique_parent_count": len(set(selected_block_ids)),
+                    "duplicate_parent_count": len(selected_block_ids)
+                    - len(set(selected_block_ids)),
+                    "returned_block_count": len(results),
+                    "deduplicated_parent_count": len(selected_indices) - len(results),
                     "hits": _retrieval_hits(
-                        results, [self._chunk_ids[int(index)] for index in selected_indices]
+                        results,
+                        returned_chunk_ids,
+                        [int(position) + 1 for position in positions]
+                        if self._deduplicate_parent_blocks
+                        else None,
                     ),
+                    "selected_hits": [
+                        {
+                            "rank": rank,
+                            "chunk_id": chunk_id,
+                            "block_id": block_id,
+                            "material_id": str(self._blocks[block_id]["material_id"]),
+                            "score": float(score),
+                            "content_chars": len(self._blocks[block_id]["content"]),
+                            "visible": bool(self._blocks[block_id]["visible"]),
+                        }
+                        for rank, (block_id, chunk_id, score) in enumerate(
+                            zip(
+                                selected_block_ids,
+                                selected_chunk_ids,
+                                selected_scores,
+                                strict=True,
+                            ),
+                            start=1,
+                        )
+                    ],
                 }
             )
         return results
