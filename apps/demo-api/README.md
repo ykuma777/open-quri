@@ -33,6 +33,7 @@ LLM_PROVIDER=openai                    # 既定値（openai か gemini。チャ�
 OPENAI_API_KEY=sk-...                  # LLM_PROVIDER=openai のとき必須
 GEMINI_API_KEY=...                     # LLM_PROVIDER=gemini のとき必須
 ANSWER_AGENT_MODEL_NAME=gpt-5.6-luna   # 必須（LLM_PROVIDER のモデル名。Gemini なら例: gemini-3.5-flash-lite）
+QURI_VECTOR_SEARCH_BACKEND=sqlite      # sqlite（既定）または numpy（索引ベクトルをメモリに常駐）
 INDEX_DB_PATH=data/index.sqlite        # 既定値
 CHAT_DB_PATH=data/chat.sqlite          # 既定値（gitignore 済み・使い捨て）
 MATERIALS_DIR=data/materials           # 既定値（教材ファイルの静的配信元）
@@ -49,6 +50,9 @@ uv run uvicorn "src.main:create_app" --factory --reload --host 127.0.0.1 --port 
 - 必須設定や索引が欠けている場合は、設定方法を案内するエラーで起動に失敗します
 - 索引を作った埋め込みモデルが `LLM_PROVIDER` の埋め込みモデルと違う場合も、両方のモデル名を示す
   エラーで起動に失敗します（[埋め込みモデルの照合](#埋め込みモデルの照合)）
+- `QURI_VECTOR_SEARCH_BACKEND=numpy` は起動時にベクトル全件をメモリへ読み込みます。OpenAI版の
+  9,307件・3,072次元索引では約230 MBを追加で使います。`sqlite` は従来方式です。索引ファイルを
+  差し替えた場合はサーバを再起動して読み直してください。
 - 会話履歴は `chat.sqlite` に保存されます。壊れた場合は削除すれば空の状態で再生成されます
 - バージョン分岐導入前など、現行スキーマと互換性のない `chat.sqlite` は自動移行されません。
   エラーの案内に従って旧DBを削除し、demo-apiを再起動して空のDBを再生成してください

@@ -16,6 +16,7 @@ coverage/
 
 # Python
 .venv/
+.step7-tools/
 __pycache__/
 *.pyc
 .mypy_cache/

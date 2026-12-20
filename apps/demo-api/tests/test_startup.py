@@ -22,7 +22,7 @@ from src.infrastructure.index_db import (
     IndexNotFoundError,
     connect_index,
 )
-from src.main import build_trace_log, create_app, validate_settings
+from src.main import build_performance_trace_log, build_trace_log, create_app, validate_settings
 from tests.conftest import FakeEmbedder
 
 
@@ -76,6 +76,10 @@ class TestValidateSettings:
     def test_LLM_PROVIDERを指定しなければOpenAIを使う(self, monkeypatch) -> None:
         monkeypatch.delenv("LLM_PROVIDER", raising=False)
         assert AgentSettings(_env_file=None).llm_provider == "openai"
+
+    def test_QURI_VECTOR_SEARCH_BACKENDでNumPy方式を選べる(self, monkeypatch) -> None:
+        monkeypatch.setenv("QURI_VECTOR_SEARCH_BACKEND", "numpy")
+        assert AgentSettings(_env_file=None).quri_vector_search_backend == "numpy"
 
     def test_GeminiではGEMINI_API_KEYだけあれば例外なし(self) -> None:
         settings = AgentSettings(
@@ -200,6 +204,29 @@ class TestBuildTraceLog:
 
     def test_QURI_TRACE_FILEの既定はdata_traces_jsonl(self) -> None:
         assert AgentSettings(_env_file=None).quri_trace_file == "data/traces.jsonl"
+
+
+class TestBuildPerformanceTraceLog:
+    def test_QURI_PERF_TRACE未設定なら無効(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("QURI_PERF_TRACE", raising=False)
+
+        assert build_performance_trace_log() is None
+
+    def test_QURI_PERF_TRACE有効時に本文なしのJSONLを書く(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        trace_file = tmp_path / "perf-traces.jsonl"
+        monkeypatch.setenv("QURI_PERF_TRACE", "1")
+        monkeypatch.setenv("QURI_PERF_TRACE_FILE", str(trace_file))
+        trace_log = build_performance_trace_log()
+        assert trace_log is not None
+
+        trace_log({"question_chars": 3, "input_tokens_run_total": 10})
+
+        assert json.loads(trace_file.read_text(encoding="utf-8")) == {
+            "question_chars": 3,
+            "input_tokens_run_total": 10,
+        }
 
 
 class TestCreateAppEmbeddingModelCheck:
