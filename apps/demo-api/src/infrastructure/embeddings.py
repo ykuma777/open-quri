@@ -5,11 +5,16 @@ OpenAIEmbedder は matsuolab/quri の `infra/s3_vectors/helpers.py` の embed_te
 demo-api を動かすためのもの。どちらもクエリ埋め込みは利用者自身の API キーで生成する。
 """
 
+import time
 from typing import Literal, Protocol
 
 from google import genai
 from google.genai import types
 from openai import AsyncOpenAI
+from quri_chat_core.infrastructure.performance_trace import (
+    performance_trace_active,
+    record_performance_event,
+)
 
 from src.infrastructure.index_db import EmbeddingModel
 
@@ -44,8 +49,32 @@ class OpenAIEmbedder:
         self._client = client
 
     async def embed(self, text: str) -> list[float]:
-        resp = await self._client.embeddings.create(input=text, model=self.model.name)
-        return resp.data[0].embedding
+        measured = performance_trace_active()
+        started = time.perf_counter() if measured else None
+        resp = None
+        try:
+            resp = await self._client.embeddings.create(input=text, model=self.model.name)
+            return resp.data[0].embedding
+        finally:
+            if measured and started is not None:
+                usage = getattr(resp, "usage", None)
+                record_performance_event(
+                    {
+                        "kind": "embedding",
+                        "provider": "openai",
+                        "model": self.model.name,
+                        "elapsed_s": round(time.perf_counter() - started, 4),
+                        "completed": resp is not None,
+                        "input_tokens": getattr(usage, "prompt_tokens", None),
+                        "dimensions": self.model.dimensions,
+                        "input_chars": len(text),
+                        "cost_estimate_usd": (
+                            getattr(usage, "prompt_tokens", 0) * 0.13 / 1_000_000
+                            if usage is not None and self.model.name == "text-embedding-3-large"
+                            else None
+                        ),
+                    }
+                )
 
     async def embed_batch(self, texts: list[str]) -> list[list[float]]:
         resp = await self._client.embeddings.create(input=texts, model=self.model.name)

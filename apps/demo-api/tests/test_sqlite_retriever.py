@@ -1,9 +1,14 @@
 """SqliteKeywordRetriever / SqliteVectorRetriever のテスト"""
 
+import json
 import sqlite3
 from pathlib import Path
 
 import pytest
+from quri_chat_core.infrastructure.performance_trace import (
+    PerformanceTrace,
+    collect_performance,
+)
 
 from src.infrastructure.index_builder import block_uuid, material_uuid
 from src.infrastructure.index_db import (
@@ -111,6 +116,27 @@ class TestSqliteKeywordRetriever:
 
 
 class TestSqliteVectorRetriever:
+    async def test_計測はチャンクIDと親IDを記録し本文を記録しない(
+        self, index_conn: sqlite3.Connection
+    ) -> None:
+        trace = PerformanceTrace(model_name="test", question_chars=8)
+        retriever = SqliteVectorRetriever(index_conn, FakeEmbedder(), top_k=5)
+
+        with collect_performance(trace):
+            results = await retriever.search("パーセプトロン誤差逆伝播")
+
+        event = next(item for item in trace.events if item["kind"] == "retrieval")
+        assert event["retriever"] == "vector"
+        assert event["candidate_chunk_count"] > 0
+        assert len(event["hits"]) == len(results)
+        assert all(isinstance(hit["chunk_id"], int) for hit in event["hits"])
+        assert all(
+            hit["block_id"] == str(result.block_id)
+            for hit, result in zip(event["hits"], results, strict=True)
+        )
+        assert "NN_TEXT" not in json.dumps(event, ensure_ascii=False)
+        assert all("content" not in hit for hit in event["hits"])
+
     async def test_類似ブロックがスコア降順で返る(self, index_conn: sqlite3.Connection) -> None:
         retriever = SqliteVectorRetriever(index_conn, FakeEmbedder(), top_k=3)
 

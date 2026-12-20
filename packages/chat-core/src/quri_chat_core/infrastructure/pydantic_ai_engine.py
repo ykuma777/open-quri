@@ -5,6 +5,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -68,6 +69,12 @@ from quri_chat_core.infrastructure.figure_instructions import (
 )
 from quri_chat_core.infrastructure.figure_load_limits import FigureLoadLimits
 from quri_chat_core.infrastructure.figure_review import FigureBlockReviewer, review_figure
+from quri_chat_core.infrastructure.performance_model import PerformanceModel
+from quri_chat_core.infrastructure.performance_trace import (
+    PerformanceTrace,
+    collect_performance,
+    set_first_text_time,
+)
 from quri_chat_core.infrastructure.trace_record import TraceSink, build_trace_record
 
 logger = logging.getLogger(__name__)
@@ -296,6 +303,7 @@ class PydanticAIChatEngine:
         capabilities: Sequence[AbstractCapability[Any]] = (),
         figure_kinds_enabled: bool = False,
         trace_sink: TraceSink | None = None,
+        performance_sink: Callable[[dict[str, Any]], None] | None = None,
     ):
         """
         Args:
@@ -318,6 +326,7 @@ class PydanticAIChatEngine:
         self._extra_instructions = extra_instructions
         self._capabilities = tuple(capabilities)
         self._trace_sink = trace_sink
+        self._performance_sink = performance_sink
         self._run_limits = usage_limits or DEFAULT_USAGE_LIMITS
         if figures_enabled or figure_kinds_enabled:
             load_limits = FigureLoadLimits(self._run_limits)
@@ -355,8 +364,14 @@ class PydanticAIChatEngine:
         tools = [factory(resolved_scope) for factory in self._tool_factories]
         deps = AgentRunState()
 
+        performance_sink = getattr(self, "_performance_sink", None)
+        performance_trace = (
+            PerformanceTrace(model_name=self._model.model_name, question_chars=len(message))
+            if performance_sink is not None
+            else None
+        )
         agent: Agent[AgentRunState, str] = Agent(
-            self._model,
+            PerformanceModel(self._model) if performance_trace is not None else self._model,
             instructions=instructions,
             deps_type=AgentRunState,
             tools=[*tools, *self._extra_tools, record_answer_basis],
@@ -411,12 +426,16 @@ class PydanticAIChatEngine:
                         if pending_reasoning_id is not None and delta.content_delta:
                             collected_reasoning[pending_reasoning_id].append(delta.content_delta)
                     case PartStartEvent(part=TextPart() as part) if part.content:
+                        if performance_trace is not None:
+                            set_first_text_time()
                         emitted_text_length += len(part.content)
                         filtered = citation_marker_filter.feed(part.content)
                         if filtered:
                             await event_queue.put(TextDelta(content=filtered))
                     case PartDeltaEvent(delta=TextPartDelta() as delta):
                         if delta.content_delta:
+                            if performance_trace is not None:
+                                set_first_text_time()
                             emitted_text_length += len(delta.content_delta)
                             filtered = citation_marker_filter.feed(delta.content_delta)
                             if filtered:
@@ -484,15 +503,20 @@ class PydanticAIChatEngine:
                             )
                         )
 
-        run_task = asyncio.create_task(
-            agent.run(
-                message,
-                deps=deps,
-                message_history=pydantic_history,
-                usage_limits=self._run_limits,
-                event_stream_handler=_event_handler,
+        with (
+            collect_performance(performance_trace)
+            if performance_trace is not None
+            else nullcontext()
+        ):
+            run_task = asyncio.create_task(
+                agent.run(
+                    message,
+                    deps=deps,
+                    message_history=pydantic_history,
+                    usage_limits=self._run_limits,
+                    event_stream_handler=_event_handler,
+                )
             )
-        )
 
         preparing_figure = False
         try:
@@ -529,7 +553,35 @@ class PydanticAIChatEngine:
             content = "".join(collected_reasoning.get(pending_reasoning_id, []))
             yield ReasoningCompleted(id=pending_reasoning_id, content=content)
 
-        result = await run_task
+        try:
+            result = await run_task
+        except Exception:
+            if performance_trace is not None and performance_sink is not None:
+                model_requests = [
+                    event
+                    for event in performance_trace.events
+                    if event.get("kind") == "model_request"
+                ]
+                try:
+                    performance_sink(
+                        performance_trace.as_dict(
+                            elapsed_s=time.monotonic() - started,
+                            input_tokens=sum(
+                                int(event.get("input_tokens", 0)) for event in model_requests
+                            ),
+                            output_tokens=sum(
+                                int(event.get("output_tokens", 0)) for event in model_requests
+                            ),
+                            request_count=sum(
+                                bool(event.get("completed")) for event in model_requests
+                            ),
+                            status="failed",
+                            run_usage_available=False,
+                        )
+                    )
+                except Exception:  # noqa: BLE001 -- telemetry must not mask the original failure
+                    logger.exception("失敗した回答の性能トレースを書き出せませんでした")
+            raise
         final_text: str = result.output
         answer_basis_declared = deps.used_block_ids is not None
         answer_basis_block_count = (
@@ -588,6 +640,18 @@ class PydanticAIChatEngine:
                     answer_basis_tool_name=_ANSWER_BASIS_TOOL_NAME,
                 )
             )
+        if performance_trace is not None and performance_sink is not None:
+            try:
+                performance_sink(
+                    performance_trace.as_dict(
+                        elapsed_s=time.monotonic() - started,
+                        input_tokens=token_usage.input_tokens,
+                        output_tokens=token_usage.output_tokens,
+                        request_count=result.usage.requests,
+                    )
+                )
+            except Exception:  # noqa: BLE001 -- telemetry must not alter answer delivery
+                logger.exception("性能トレースを書き出せませんでした")
         yield token_usage
 
     @staticmethod
