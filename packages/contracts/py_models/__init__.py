@@ -7,9 +7,6 @@
 
 from .generated import (
     Annotation,
-    Note,
-    NoteBody,
-    NotePageReference,
     Answer,
     AvailableLocalesResponse,
     ChatMessage,
@@ -37,6 +34,9 @@ from .generated import (
     MessageFeedbackRequest,
     MessageFeedbackType,
     MessageRole,
+    Note,
+    NoteBody,
+    NotePageReference,
     QuestionTopicRef,
     QuestionType,
     QuizAnswerInput,
@@ -69,9 +69,6 @@ from .generated import (
 
 __all__ = [
     "Annotation",
-    "Note",
-    "NoteBody",
-    "NotePageReference",
     "Answer",
     "AvailableLocalesResponse",
     "ChatMessage",
@@ -99,6 +96,9 @@ __all__ = [
     "MessageFeedbackRequest",
     "MessageFeedbackType",
     "MessageRole",
+    "Note",
+    "NoteBody",
+    "NotePageReference",
     "QuestionTopicRef",
     "QuestionType",
     "QuizAnswerInput",
