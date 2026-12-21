@@ -1,8 +1,48 @@
 # open-quri
 
+## 最終課題での取り組み
+
+### 1. 取り組んだテーマと内容
+
+PJT01テーマ2「RAG応答の品質・速度・コスト改善」に取り組みました。松尾研公式open-quriと公式OpenAI版 `index.sqlite` を使い、SQLiteベクトル検索の時間と、検索時の親block重複が入力tokenに与える影響を評価しました。索引はSHA-256 `8406e0cedf8d73366200913b105457916a5413af8ff33da61f0ead036520953d` の配布原本です。
+
+### 2. 追加・改善した機能
+
+- 公式SQLite方式とNumPyメモリ常駐方式を設定で切り替えるベクトル検索。
+- 同一検索内で同じ親block本文を重複して返さないオプション。
+- GPT要求、token usage、Embedding、SQLite検索、親block展開などの性能trace。
+- WSL ext4への索引配置手順。
+
+### 3. 起動手順と公式手順からの変更点
+
+Node.js 24、pnpm 10.30.0、Python 3.13、uvを準備します。公式索引をGit管理外の場所に配置し、`apps/demo-api/.env` に `LLM_PROVIDER=openai`、利用者自身の `OPENAI_API_KEY`、`ANSWER_AGENT_MODEL_NAME`、索引パスを設定します。値は`.env`へ記入するか、プロセスの環境変数として安全に渡してください。キーはコミットしないでください。
+
+```bash
+pnpm install --frozen-lockfile
+uv sync --locked --no-build --all-extras
+pnpm dev
+```
+
+ブラウザは `http://localhost:5173`、demo-apiは `http://localhost:8001` です。公式手順との差は、`QURI_VECTOR_SEARCH_BACKEND=numpy` と `QURI_DEDUPLICATE_PARENT_BLOCKS=true` を必要に応じ設定し、索引をext4に置く点です。切替の比較には同じ索引・モデル・検索条件を用います。
+
+### 4. 主な変更点
+
+公式baseline `bcb264974e95470549067f75b40f94afffe42435` からの変更で、ベクトル検索backend選択、NumPy常駐ベクトル、検索内親block重複排除、性能計測を追加しました。回答prompt、Embeddingモデル、公式索引は変更していません。
+
+### 5. 評価してほしい点
+
+38問A/B試験で、ベクトル検索平均は692.20msから7.59ms（約91.2倍）になりました。入力tokenは約8.1%、trace費用推定は約3.46%減りました。回答成功率は94.7%から100%でした。利用者が承認したChatGPT採点では正確性がA 68/76、B 71/76、引用妥当性がA 56/64、B 58/64でした。独立人手採点ではなく、ChatGPTが先行報告を知っていたため完全なブラインド評価でもありません。一方、回答完了時間平均は10.39秒から10.43秒で短縮しておらず、質問union Recall@5は0.578から0.563に低下し、最大RSSは約49MB増えました。小規模試験のため品質・遅延の優位を断定しません。
+
 学習支援サービス Quri の一部を、オープンソースとして公開するリポジトリです。AI × 教育の実験的なアイディアを、誰でも手元で試せる状態にすることを目指します。
 
 ライセンスは [Apache License 2.0](LICENSE) です。
+
+### 追加ライブラリ、API、教材データの利用条件
+
+- Version 1.0のPython側の追加ライブラリはNumPyです。`apps/demo-api/pyproject.toml` と `uv.lock` に依存関係を記録しています。NumPyはBSD-3-Clause等の複数ライセンスを含む配布物です。依存一覧は各配布物のライセンス表示を確認してください。
+- GPT回答と質問embeddingを使う実RAGでは、OpenAI APIへリクエストを送ります。利用者自身のAPI契約、モデル利用可否、料金、OpenAIのAPI利用規約・データ取扱条件を確認し、APIキーはローカルの `.env` または安全な環境変数で設定してください。リポジトリにはキーを記載しません。
+- 正式配布のOpenAI版 `index.sqlite` はこのソースリポジトリのApache License 2.0の対象ではありません。課題配布元の条件に従って利用し、Public GitHubへコピー・再配布しないでください。教材PDF、索引、質問ログ、traceもGit管理対象外です。
+- 公式Quri由来のコードはApache License 2.0を維持します。NumPyを含む依存関係の詳細なライセンスはlockfileおよび各パッケージの配布物に付属するライセンスを参照してください。
 
 ## いま動かせるもの
 

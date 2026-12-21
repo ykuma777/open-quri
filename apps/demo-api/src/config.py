@@ -6,6 +6,7 @@ from pydantic_settings import BaseSettings
 
 # チャット応答と質問の埋め込みに使う API の提供元。索引を作るときにも同じ値を使う
 LlmProviderName = Literal["openai", "gemini"]
+VectorSearchBackend = Literal["sqlite", "numpy"]
 
 
 class AgentSettings(BaseSettings):
@@ -18,6 +19,8 @@ class AgentSettings(BaseSettings):
     index_db_path: str = "data/index.sqlite"
     chat_db_path: str = "data/chat.sqlite"
     materials_dir: str = "data/materials"
+    quri_vector_search_backend: VectorSearchBackend = "sqlite"
+    quri_deduplicate_parent_blocks: bool = False
     public_base_url: str = "http://localhost:8001"
     cors_origins: str = "http://localhost:5173"
     # 1 にすると、質問ごとに回答までの流れをターミナルと quri_trace_file（JSONL）に書き出す

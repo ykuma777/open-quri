@@ -4,6 +4,7 @@
 """
 
 import hashlib
+import json
 from collections.abc import Sequence
 from uuid import UUID
 
@@ -109,6 +110,48 @@ class TestTraceRecord:
         assert record.output_tokens > 0
         assert record.elapsed_s >= 0
         assert record.started_at.tzinfo is not None
+
+    async def test_性能計測を有効にしても回答とusageは変わらず本文を記録しない(self) -> None:
+        measurements: list[dict] = []
+        output_text = "回答本文は計測ログに含めない"
+        baseline_engine = PydanticAIChatEngine(model=TestModel(custom_output_text=output_text))
+        engine = PydanticAIChatEngine(
+            model=TestModel(custom_output_text=output_text),
+            performance_sink=measurements.append,
+        )
+
+        baseline_events = [event async for event in baseline_engine.stream_response("質問", ())]
+        events = [event async for event in engine.stream_response("質問", ())]
+
+        def text_events(items: list[object]) -> str:
+            return "".join(
+                getattr(event, "content", "")
+                for event in items
+                if event.__class__.__name__ == "TextDelta"
+            )
+
+        assert text_events(baseline_events) == text_events(events) == output_text
+        baseline_usage = next(
+            event for event in baseline_events if event.__class__.__name__ == "TokenUsage"
+        )
+        measured_usage = next(event for event in events if event.__class__.__name__ == "TokenUsage")
+        assert baseline_usage == measured_usage
+        assert len(measurements) == 1
+        trace = measurements[0]
+        model_requests = [item for item in trace["events"] if item["kind"] == "model_request"]
+        assert trace["gpt_model_responses"] == len(model_requests)
+        assert len(model_requests) >= 1
+        assert trace["input_tokens_run_total"] > 0
+        assert trace["output_tokens_run_total"] > 0
+        assert trace["ttft_s"] is not None
+        assert (
+            sum(item["input_tokens"] for item in model_requests) == trace["input_tokens_run_total"]
+        )
+        assert (
+            sum(item["output_tokens"] for item in model_requests)
+            == trace["output_tokens_run_total"]
+        )
+        assert output_text not in json.dumps(trace, ensure_ascii=False)
 
     async def test_ツール呼び出しごとに名前と引数と返ったチャンクを返った順に記録する(self) -> None:
         first = _make_block(block_id=VISIBLE_ID, title="第1章")

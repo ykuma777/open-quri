@@ -1,5 +1,6 @@
 """Composition Root - アプリケーションエントリーポイント"""
 
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -12,6 +13,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from quri_chat_core.application.chat_engine import ChatEngine
 from quri_chat_core.infrastructure.agent_factory import DEFAULT_USAGE_LIMITS
+from quri_chat_core.infrastructure.performance_trace import PerformanceTraceLog
 from quri_chat_core.retriever import build_retrieval_tool_factory
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -23,6 +25,7 @@ from src.infrastructure.index_db import connect_index, ensure_index_embedding_mo
 from src.infrastructure.llm_provider import LlmProvider, create_llm_provider
 from src.infrastructure.repositories.thread_repository import SqliteThreadRepository
 from src.infrastructure.retrieval.sqlite_retriever import (
+    NumpyMemoryVectorRetriever,
     SqliteKeywordRetriever,
     SqliteVectorRetriever,
 )
@@ -69,6 +72,13 @@ def build_trace_log(settings: AgentSettings) -> TraceLog | None:
     )
 
 
+def build_performance_trace_log() -> PerformanceTraceLog | None:
+    """QURI_PERF_TRACE=1 のときだけ、本文を含まない詳細計測を有効にする"""
+    if os.getenv("QURI_PERF_TRACE") != "1":
+        return None
+    return PerformanceTraceLog(Path(os.getenv("QURI_PERF_TRACE_FILE", "data/perf-traces.jsonl")))
+
+
 def create_app(
     settings: AgentSettings | None = None,
     *,
@@ -109,6 +119,7 @@ def create_app(
     catalog_service = CatalogQueryService(_index_conn, public_base_url=settings.public_base_url)
     thread_repo = SqliteThreadRepository(chat_conn)
     trace_log = build_trace_log(settings)
+    performance_trace_log = build_performance_trace_log()
 
     # エンジン構築（テスト時は注入されたエンジンを使用）
     if chat_engine is None:
@@ -130,8 +141,21 @@ def create_app(
                 "Each token is matched independently with OR logic.\n"
             ),
         )
+        vector_retriever = (
+            NumpyMemoryVectorRetriever(
+                _index_conn,
+                embedder,
+                deduplicate_parent_blocks=settings.quri_deduplicate_parent_blocks,
+            )
+            if settings.quri_vector_search_backend == "numpy"
+            else SqliteVectorRetriever(
+                _index_conn,
+                embedder,
+                deduplicate_parent_blocks=settings.quri_deduplicate_parent_blocks,
+            )
+        )
         vector_factory = build_retrieval_tool_factory(
-            SqliteVectorRetriever(_index_conn, embedder),
+            vector_retriever,
             tool_name="vector_search",
             description=(
                 "Search course materials by semantic similarity.\n\nArgs:\n    query: Search query\n"
@@ -144,6 +168,7 @@ def create_app(
             tool_factories=[keyword_factory, vector_factory],
             usage_limits=DEFAULT_USAGE_LIMITS,
             trace_sink=trace_log.receive if trace_log is not None else None,
+            performance_sink=performance_trace_log,
         )
 
     # アプリケーション層の構築
