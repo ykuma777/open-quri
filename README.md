@@ -37,6 +37,13 @@ pnpm dev
 
 ライセンスは [Apache License 2.0](LICENSE) です。
 
+### 追加ライブラリ、API、教材データの利用条件
+
+- Version 1.0のPython側の追加ライブラリはNumPyです。`apps/demo-api/pyproject.toml` と `uv.lock` に依存関係を記録しています。NumPyはBSD-3-Clause等の複数ライセンスを含む配布物です。依存一覧は各配布物のライセンス表示を確認してください。
+- GPT回答と質問embeddingを使う実RAGでは、OpenAI APIへリクエストを送ります。利用者自身のAPI契約、モデル利用可否、料金、OpenAIのAPI利用規約・データ取扱条件を確認し、APIキーはローカルの `.env` または安全な環境変数で設定してください。リポジトリにはキーを記載しません。
+- 正式配布のOpenAI版 `index.sqlite` はこのソースリポジトリのApache License 2.0の対象ではありません。課題配布元の条件に従って利用し、Public GitHubへコピー・再配布しないでください。教材PDF、索引、質問ログ、traceもGit管理対象外です。
+- 公式Quri由来のコードはApache License 2.0を維持します。NumPyを含む依存関係の詳細なライセンスはlockfileおよび各パッケージの配布物に付属するライセンスを参照してください。
+
 ## いま動かせるもの
 
 1. **モックモード**: 受講者向け SPA **learning-app** を MSW のモックだけで単体起動。バックエンド・LLM の API キー・認証（Auth0）はいずれも不要
